@@ -1,0 +1,97 @@
+name: Build Android APK (Zipformer)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Switch project to Zipformer engine
+        shell: bash
+        run: |
+          set -e
+          cp zipformer/MainActivity.java app/src/main/java/com/playandlearn/english/MainActivity.java
+          python3 zipformer/patch_gradle.py
+
+      - name: Download sherpa-onnx Android libraries and Kotlin API
+        shell: bash
+        run: |
+          set -e
+          TAG=$(gh release view --repo k2-fsa/sherpa-onnx --json tagName -q .tagName)
+          echo "sherpa-onnx release: $TAG"
+          gh release view "$TAG" --repo k2-fsa/sherpa-onnx --json assets -q '.assets[].name' > /tmp/assets.txt
+          ASSET=$(grep -E '^sherpa-onnx-.*android\.tar\.bz2$' /tmp/assets.txt | grep -viE 'apk|tts|vad|sdk|rknn|qnn|cuda' | head -n 1)
+          echo "android asset: $ASSET"
+          test -n "$ASSET" || { echo "Android asset not found. Available:"; cat /tmp/assets.txt; exit 1; }
+          gh release download "$TAG" --repo k2-fsa/sherpa-onnx --pattern "$ASSET" --dir /tmp/sherpa-dl
+          mkdir -p /tmp/sherpa-libs && tar xjf "/tmp/sherpa-dl/$ASSET" -C /tmp/sherpa-libs
+          JNI=$(find /tmp/sherpa-libs -type d -name jniLibs | head -n 1)
+          test -n "$JNI" || { echo "jniLibs folder not found"; find /tmp/sherpa-libs -maxdepth 3; exit 1; }
+          mkdir -p app/src/main/jniLibs
+          for abi in arm64-v8a armeabi-v7a; do
+            test -d "$JNI/$abi" && cp -a "$JNI/$abi" app/src/main/jniLibs/
+          done
+          find app/src/main/jniLibs -name '*.so'
+          test -f app/src/main/jniLibs/arm64-v8a/libsherpa-onnx-jni.so
+          git clone --depth 1 --branch "$TAG" https://github.com/k2-fsa/sherpa-onnx /tmp/sherpa-src
+          KT=$(find /tmp/sherpa-src -type f -name OnlineRecognizer.kt | head -n 1)
+          test -n "$KT" || { echo "OnlineRecognizer.kt not found"; exit 1; }
+          mkdir -p app/src/main/java/com/k2fsa/sherpa/onnx
+          cp "$(dirname "$KT")"/*.kt app/src/main/java/com/k2fsa/sherpa/onnx/
+          ls app/src/main/java/com/k2fsa/sherpa/onnx
+
+      - name: Download English Zipformer model
+        shell: bash
+        run: |
+          set -e
+          NAME=sherpa-onnx-streaming-zipformer-en-20M-2023-02-17
+          gh release download asr-models --repo k2-fsa/sherpa-onnx --pattern "$NAME.tar.bz2" --dir /tmp/zip-dl
+          mkdir -p /tmp/zip-model && tar xjf "/tmp/zip-dl/$NAME.tar.bz2" -C /tmp/zip-model
+          D=/tmp/zip-model/$NAME
+          ls -la "$D"
+          OUT=app/src/main/assets/zipformer
+          mkdir -p "$OUT"
+          ENC=$(ls "$D"/encoder*.int8.onnx 2>/dev/null | head -n 1 || true); [ -n "$ENC" ] || ENC=$(ls "$D"/encoder*.onnx | head -n 1)
+          DEC=$(ls "$D"/decoder*.onnx | grep -v int8 | head -n 1 || true);   [ -n "$DEC" ] || DEC=$(ls "$D"/decoder*.onnx | head -n 1)
+          JOI=$(ls "$D"/joiner*.int8.onnx 2>/dev/null | head -n 1 || true); [ -n "$JOI" ] || JOI=$(ls "$D"/joiner*.onnx | head -n 1)
+          cp "$ENC" "$OUT/encoder.onnx"; cp "$DEC" "$OUT/decoder.onnx"; cp "$JOI" "$OUT/joiner.onnx"; cp "$D/tokens.txt" "$OUT/tokens.txt"
+          ls -la "$OUT"
+          test -s "$OUT/encoder.onnx" && test -s "$OUT/decoder.onnx" && test -s "$OUT/joiner.onnx" && test -s "$OUT/tokens.txt"
+
+      - name: Build Android APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Verify engine and model are packaged
+        shell: bash
+        run: |
+          set -e
+          APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -n 1)
+          test -n "$APK"
+          unzip -l "$APK" | grep -E 'libsherpa-onnx-jni\.so'
+          unzip -l "$APK" | grep -E 'assets/zipformer/(encoder|decoder|joiner)\.onnx'
+          unzip -l "$APK" | grep -E 'assets/zipformer/tokens\.txt'
+          echo "Verified: Zipformer engine and model are in the APK."
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: PlayAndLearn-English-APK-Zipformer
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
