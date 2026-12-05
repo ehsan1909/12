@@ -207,6 +207,7 @@ public class MainActivity extends Activity {
                 m.setTokens("zipformer/tokens.txt");
                 m.setNumThreads(2);
                 m.setDebug(false);
+                m.setModelType("zipformer");   // مدل‌های Zipformer نسخه‌ی ۱ بدون این مقدار خروجی نادرست می‌دهند
                 OnlineRecognizerConfig c = new OnlineRecognizerConfig();
                 c.setModelConfig(m);
                 c.setEnableEndpoint(true);
