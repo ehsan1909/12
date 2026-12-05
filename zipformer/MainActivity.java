@@ -68,7 +68,6 @@ public class MainActivity extends Activity {
         applyImmersive();
 
         setupWebView();
-        LibVosk.setLogLevel(LogLevel.WARNINGS);
         loadOfflineModel();   // هم‌زمان با فیلم ابتدایی آماده می‌شود
         startIntro();
     }
